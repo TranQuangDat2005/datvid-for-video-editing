@@ -24,8 +24,11 @@ def validate(names):
         check(not n.startswith('/') and '..' not in parts and '\\' not in n,'Unsafe archive member')
         check(not set(parts).intersection({'.env','.datkit','.datvid','.venv','.git','node_modules','__pycache__'}),n)
         check(not n.lower().endswith(('.mp4','.mov','.pem','.key','.pyc','.pt')),n)
-        if '/project/src/' in n or '/project/output/' in n:
-            check(n.endswith('/.gitkeep'),'Private media or output in package')
+        for folder in ('/project/src/', '/project/output/'):
+            if folder in n:
+                # Wheels include directory entries alongside placeholder files.
+                check(n.partition(folder)[2] in ('', '.gitkeep'),
+                      'Private media or output in package: '+n)
 with zipfile.ZipFile(wheel) as w:
     check(w.testzip() is None,'damaged wheel')
     names=w.namelist()
@@ -46,6 +49,10 @@ with zipfile.ZipFile(wheel) as w:
     check(recorded=={n for n in names if not n.endswith('/')},'RECORD mismatch')
 with tarfile.open(sdist,'r:gz') as t:
     validate(m.name for m in t.getmembers() if m.isfile())
-    for n in [*files,'pyproject.toml','README.md']:
+    # uv can reformat TOML arrays when building the source distribution.
+    with t.extractfile(key+'/pyproject.toml') as config:
+        check(tomllib.load(config)==tomllib.loads((root/'pyproject.toml').read_text('utf8')),
+              'pyproject.toml configuration mismatch')
+    for n in [*files,'README.md']:
         check(t.extractfile(key+'/'+n).read()==(root/n).read_bytes(),n)
 print('Verified',wheel.name,sdist.name,len(files),'packaged files')
