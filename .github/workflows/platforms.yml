@@ -65,10 +65,10 @@ jobs:
     concurrency: release-${{ github.ref }}
     steps:
       - uses: actions/checkout@v6
-        if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.base_ref == 'main'
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
           fetch-depth: 0
+          persist-credentials: ${{ github.event_name == 'pull_request' }}
       - name: Commit tested patch and push main and tag atomically
         if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.base_ref == 'main'
         shell: bash
@@ -106,5 +106,6 @@ jobs:
           wheel="datvid-$version-py3-none-any.whl"
           source="datvid-$version.tar.gz"
           sha256sum "$wheel" "$source" > SHA256SUMS.txt
-          gh release create "$tag" --verify-tag --generate-notes \
-            --title "DatVid $tag" "$wheel" "$source" SHA256SUMS.txt
+          python3 ../scripts/release_notes.py "$tag" "$GH_REPO" > "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" --verify-tag --notes-file "$RUNNER_TEMP/notes.md" \
+            --title "DatVid - $version" "$wheel" "$source" SHA256SUMS.txt
