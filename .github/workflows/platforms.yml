@@ -1,0 +1,110 @@
+name: DatVid CI and release
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.event.action != 'closed' || (github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.base_ref == 'main')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      - name: Check package version and release tag
+        run: uv run --no-project --python 3.11 python -B scripts/check_version.py
+      - name: Prepare next patch for testing
+        if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.base_ref == 'main'
+        run: uv run --no-project --python 3.11 python -B scripts/bump_patch.py
+      - name: Test routing and installation helpers
+        run: uv run --no-project --python 3.11 python -B -m unittest discover -s tests -v
+      - name: Test embedded video workflow
+        working-directory: datvid/project
+        run: uv run --no-project --python 3.11 python -B -m unittest discover -s tests -v
+      - name: Build locally
+        run: uv build --no-sources
+      - name: Check artifacts
+        run: uv run --no-project --python 3.11 python -B scripts/check_dist.py
+      - name: Verify wheel outside the source tree
+        run: uv run --no-project --python 3.11 python -B scripts/smoke_wheel.py
+      - name: Install native media tools and test a short silent render
+        if: github.event_name == 'workflow_dispatch'
+        run: uv run --no-project --python 3.11 python -B scripts/smoke_wheel.py --render
+      - name: Save the tested release files
+        if: ((github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.base_ref == 'main') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) && runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: datvid-release
+          if-no-files-found: error
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+
+  release:
+    needs: test
+    if: ((github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.base_ref == 'main') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@v6
+        if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.base_ref == 'main'
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+      - name: Commit tested patch and push main and tag atomically
+        if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.base_ref == 'main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          tag=$(python3 -B scripts/bump_patch.py)
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            # Retry publishing only if the tag matches this merge and tree.
+            test "$(git rev-parse "$tag^")" = "$GITHUB_SHA"
+            git diff --exit-code "$tag" --
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add pyproject.toml datvid/__init__.py
+            git commit -m "Release $tag"
+            git tag "$tag"
+            git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v8
+        with:
+          name: datvid-release
+          path: dist
+      - name: Publish tested packages and SHA-256 checksums
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG:-$GITHUB_REF_NAME}"
+          version="${tag#v}"
+          wheel="datvid-$version-py3-none-any.whl"
+          source="datvid-$version.tar.gz"
+          sha256sum "$wheel" "$source" > SHA256SUMS.txt
+          gh release create "$tag" --verify-tag --generate-notes \
+            --title "DatVid $tag" "$wheel" "$source" SHA256SUMS.txt

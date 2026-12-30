@@ -1,0 +1,32 @@
+[build-system]
+requires = ["uv_build>=0.9.0,<0.15"]
+build-backend = "uv_build"
+
+[project]
+name = "datvid"
+version = "1.0.0"
+description = "Project scaffolding and multi-agent CLI workflows for video editing"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["video", "cli", "remotion", "whisper", "workflow"]
+
+classifiers = [
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS :: MacOS X",
+    "Programming Language :: Python :: 3 :: Only",
+    "Environment :: Console",
+]
+
+[project.urls]
+Repository = "https://github.com/TranQuangDat2005/datvid-for-video-editing"
+Issues = "https://github.com/TranQuangDat2005/datvid-for-video-editing/issues"
+
+[project.scripts]
+datvid = "datvid.cli:main"
+
+[tool.uv.build-backend]
+module-root = ""
+source-include = ["tests/**", "scripts/**", "media/**"]
+source-exclude = ["**/__pycache__", "**/*.pyc", "**/node_modules", "**/.datkit", "**/.datvid", "**/.venv"]
