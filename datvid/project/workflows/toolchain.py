@@ -12,9 +12,11 @@ import shutil
 import subprocess as sp
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 from .engine import load, require, save
+from .progress import Progress
 
 CONFIG = Path('.datvid/config.json')
 TOOLS = Path('.datvid/tools')
@@ -51,11 +53,103 @@ def which(name):
 def checked(args,**kw):
     sp.run([str(a) for a in args],check=True,**kw)
 
+PROGRESS = Path(__file__).resolve().with_name('progress.py')
+NODE_PROGRESS = PROGRESS.with_name('progress.cjs')
+
+
+def node_install(args, npm=False):
+    env = os.environ.copy()
+    if npm:
+        env['NODE_OPTIONS'] = (env.get('NODE_OPTIONS', '') +
+                               f' --require="{NODE_PROGRESS.as_posix()}"').strip()
+        print('Installing npm packages (progress per download)...', flush=True)
+    bar = None
+    with sp.Popen(list(map(str, args)), env=env, stdout=sp.PIPE, stderr=sp.STDOUT,
+                  encoding='utf8', errors='replace') as proc:
+        try:
+            for line in proc.stdout:
+                if not line.startswith('@datvid '):
+                    if bar:
+                        bar.close(False)
+                        bar = None
+                    print(line, end='', flush=True)
+                    continue
+                name, received, total, done, elapsed = json.loads(line[8:])
+                if not bar or name != bar.label or received < bar.received:
+                    if bar:
+                        bar.close(False, newline=not npm)
+                    bar = Progress(total, name)
+                now = time.monotonic()
+                bar.start = now - elapsed / 1000
+                bar.received = received
+                if done:
+                    bar.close(newline=not npm)
+                    if not npm:
+                        bar = None
+                elif bar.live or now - bar.last >= 10:
+                    bar.show(now)
+                    bar.last = now
+        except BaseException:
+            proc.kill()
+            raise
+        finally:
+            if bar:
+                bar.close(False)
+        if proc.wait():
+            raise sp.CalledProcessError(proc.returncode, args)
+
+
+def ensure_chrome():
+    print('Checking Chrome Headless Shell...', flush=True)
+    node = which('node')
+    if os.name != 'nt':
+        node_install([node, NODE_PROGRESS])
+        return
+    # Remotion 4.0.320 can exit during ZIP extraction on Windows with Node 26.
+    # Use its exact revision and cache location, staging the full ZIP before publish.
+    info = json.loads(sp.check_output([node, str(NODE_PROGRESS), 'revision'], encoding='utf8'))
+    dest = Path(info['folderPath'])
+    exe = Path(info['executablePath'])
+    root = Path.cwd() / 'node_modules' / '.remotion'
+    require(dest.resolve() == dest and dest.parent == root / 'chrome-headless-shell'
+            and exe.is_relative_to(dest) and exe.resolve() == exe, 'Unexpected Chrome path')
+    if not exe.is_file():
+        require(not dest.exists(), f'Incomplete Chrome installation: inspect {dest} before retrying')
+        require(info['url'].startswith('https://storage.googleapis.com/chrome-for-testing-public/'),
+                'Unexpected Chrome download source')
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            archive = Path(tmp) / 'chrome.zip'
+            bundle = Path(tmp) / 'browser'
+            download(info['url'], archive)
+            print('Extracting Chrome Headless Shell...', flush=True)
+            with zipfile.ZipFile(archive) as z:
+                for member in z.infolist():
+                    require(all(p not in ('.', '..', '') and ':' not in p and '\\' not in p
+                                for p in member.filename.rstrip('/').split('/')), 'Unsafe Chrome path')
+                z.extractall(bundle)
+            require((bundle / exe.relative_to(dest)).is_file(), 'Missing Chrome executable')
+            bundle.rename(dest)
+    checked([exe, '--version'], timeout=30)
+
+
+def transfer(res, out):
+    length = res.headers.get('Content-Length', '')
+    total = int(length) if length.isdecimal() else None
+    with Progress(total, clock=time.monotonic) as bar:
+        read = getattr(res, 'read1', res.read)
+        while chunk := read(128 * 1024):
+            out.write(chunk)
+            bar.update(len(chunk))
+        require(total is None or bar.received == total,
+                f'Incomplete download: received {bar.received} bytes, expected {total}')
+
+
 def download(url,dest):
     print('GET',url,flush=True)
     with urllib.request.urlopen(url,timeout=60) as res,dest.open('wb') as out:
         require(res.geturl().startswith('https://'),'Expected HTTPS')
-        shutil.copyfileobj(res,out)
+        transfer(res, out)
 
 def portable(name):
     system,arch=target()
@@ -78,8 +172,10 @@ def portable(name):
             expected=manifest.read_text(encoding='utf-8-sig').split()[0]
             dest=FF
         download(url,archive)
+        print('Verifying SHA-256...', flush=True)
         with archive.open('rb') as inp:
             require(hashlib.file_digest(inp,'sha256').hexdigest()==expected.lower(),'Checksum failed '+name)
+        print('Extracting', name, '...', flush=True)
         bundle=d/'bundle'
         bundle.mkdir()
         if name=='node' and system!='win':
@@ -191,24 +287,25 @@ def install_component(name,cfg,agents,model,skip_model):
             checked([sys.executable,'-m','venv',WHISPER])
         configure()
         if not (WBIN/('whisper.exe' if os.name=='nt' else 'whisper')).is_file():
-            checked([WENV.resolve(),'-m','pip','install','--disable-pip-version-check','openai-whisper'])
+            checked([WENV.resolve(),PROGRESS,'pip'])
         configure()
         checked([WENV.resolve(),'-c','import whisper; print(whisper.__version__)'])
         if not skip_model:
-            checked([WENV.resolve(),'-c','import whisper,sys; whisper.load_model(sys.argv[1],device="cpu",download_root=sys.argv[2])',
+            print('Loading Whisper model', model, '(downloading if needed)...', flush=True)
+            checked([WENV.resolve(),PROGRESS,
                      model,model_directory(model)])
         if cfg is not None:
             cfg['whisper_model']=model
             save(CONFIG,cfg)
     elif name=='remotion':
-        checked([which('npm'),'install','--no-audit','--no-fund'])
-        checked([RCLI.resolve(),'browser','ensure'])
+        node_install([which('npm'),'install','--no-progress','--no-audit','--no-fund'], npm=True)
+        ensure_chrome()
     elif name=='agent':
         for a in agents:
             if not runs(which(a),'--version'):
                 prefix=TOOLS/a
                 prefix.mkdir(parents=True,exist_ok=True)
-                checked([which('npm'),'install','--prefix',prefix,'--no-audit','--no-fund',AGENTS[a]])
+                node_install([which('npm'),'install','--no-progress','--prefix',prefix,'--no-audit','--no-fund',AGENTS[a]], npm=True)
                 configure()
             require(which(a),a+' not found after installation')
             checked([which(a),'--version'])

@@ -18,6 +18,9 @@ def init(path, agent, install_tools, model, non_interactive=False):
     if root.exists() and not root.is_dir():
         raise ValueError(f"Not a directory: {root}")
     interactive = sys.stdin.isatty() and not (install_tools or non_interactive)
+    if interactive and sys.stdout.isatty():
+        from .console import banner
+        banner()
     agent = agent or choose('AI agent', AGENTS, 'codex', interactive)
     model = model or choose('Whisper model', MODELLIST, 'small', interactive)
     files={}

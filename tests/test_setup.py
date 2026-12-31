@@ -28,7 +28,7 @@ class SetupTests(unittest.TestCase):
 
     def test_interactive_selection(self):
         self.inspector.return_value = []
-        with patch.object(sys.stdin, 'isatty', return_value=True), patch('builtins.input', side_effect=['x','3','base']):
+        with patch.object(sys.stdin, 'isatty', return_value=True), patch.object(sys.stdout, 'isatty', return_value=False), patch('builtins.input', side_effect=['x','3','base']):
             self.assertEqual(cli.dispatch(['init', str(self.root)]), 0)
         self.inspector.assert_called_once_with('gemini','base')
         self.install.assert_not_called()

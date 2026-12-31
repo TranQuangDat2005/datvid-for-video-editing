@@ -6,6 +6,7 @@ import subprocess
 import tarfile
 import zipfile
 
+from . import console
 from .project.workflows import toolchain as tools
 
 MODELLIST = tools.MODELLIST
@@ -15,6 +16,9 @@ MANIFEST = Path(__file__).resolve().parent / 'project' / 'package.json'
 def choose(label, options, default, interactive):
     if not interactive:
         return default
+    selected = console.select(label, options, default)
+    if selected is not None:
+        return selected
     print(f'{label}: ' + '  '.join(f'{n}. {name}' for n, name in enumerate(options, 1)))
     while True:
         answer = input(f'Select {label} [{default}]: ').strip().lower()
