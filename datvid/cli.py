@@ -77,6 +77,9 @@ def dispatch(args):
     if args and args[0] in ("--version","-V"):
         print(__version__);return 0
     if not args or args[0] in ("--help","-h"):
+        if not args and sys.stdout.isatty():
+            from .console import banner
+            banner()
         print("""DatVid | Video workflows for AI CLIs
 
 datvid init PROJECT [--ai codex|claude|gemini] [--model MODEL] [--install-tools] [--non-interactive]

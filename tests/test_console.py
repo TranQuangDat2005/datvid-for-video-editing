@@ -23,6 +23,13 @@ class TerminalTests(unittest.TestCase):
         self.tools = self.enterContext(patch.object(cli, 'ensure_tools'))
         self.key = self.enterContext(patch.object(console, 'read_key'))
 
+    def test_bare_command(self):
+        self.assertEqual(cli.dispatch([]), 0)
+        output = self.output.getvalue()
+        self.assertLess(output.index('DatVid by'), output.index('datvid init'))
+        self.key.assert_not_called()
+        self.tools.assert_not_called()
+
     def test_arrows(self):
         self.key.side_effect = ['up', 'down', 'down', '\r', 'up', '\r']
         cli.dispatch(['init', str(self.root)])
